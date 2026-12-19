@@ -101,7 +101,7 @@
     <div class="modes" role="group" aria-label="Game mode"><button class="mode-btn active" data-mode="bot">1vBot</button><button class="mode-btn" data-mode="local">Local 1v1</button></div>
     <div class="settings">
       <label class="setting" id="colorSetting">Play as <select id="playerColor"><option value="w">White</option><option value="b">Black</option><option value="random">Random</option></select></label>
-      <label class="setting" id="levelSetting">Bot <select id="difficulty"><option value="1">Easy</option><option value="2" selected>Normal</option><option value="3">Hard</option><option value="4">Expert</option></select></label>
+      <label class="setting" id="levelSetting">Bot <select id="difficulty"><option value="1">1x · Easy</option><option value="2" selected>2x · Normal</option><option value="3">3x · Hard</option><option value="4">Gotham Chess Style · Expert</option></select></label>
       <label class="setting">Time <select id="timeControl"><option value="0">Untimed</option><option value="180">3 min</option><option value="300" selected>5 min</option><option value="600">10 min</option></select></label>
     </div>
   </section>
@@ -237,47 +237,96 @@ function statusOf(history){
   if(s.half>=150||repeats>=5)return {done:true,text:'Draw — '+(s.half>=150?'75-move rule.':'fivefold repetition.'),claim:''};
   return {done:false,text:(s.t===1?'White':'Black')+' to move'+(check?' · Check':''),claim:repeats>=3?'threefold repetition':s.half>=100?'50-move rule':''};
 }
-function moveOrder(s,m){const victim=s.b[m[1]]!=='.'?values[s.b[m[1]].toLowerCase()]:m[3]==='ep'?100:0;return victim*10-(values[s.b[m[0]].toLowerCase()]||0)+(m[2]?800:0)+(m[3]==='castle'?30:0);}
-function evaluate(s){
-  let score=0,phase=0;
+function moveOrder(s,m,ttMove=null){
+  if(ttMove&&key(m)===key(ttMove))return 1000000;
+  const victim=s.b[m[1]]!=='.'?values[s.b[m[1]].toLowerCase()]:m[3]==='ep'?100:0;
+  const attacker=values[s.b[m[0]].toLowerCase()]||0;
+  return (victim?10000+victim*10-attacker:0)+(m[2]?8500:0)+(m[3]==='castle'?80:0);
+}
+const TT=new Map();let searchNodes=0,searchLimit=120000,searchDeadline=0,searchAborted=false;
+function evalWhite(s){
+  let score=0,phase=0,files={w:Array(8).fill(0),b:Array(8).fill(0)},bishops={w:0,b:0};
   for(let i=0;i<128;i++)if(on(i)&&s.b[i]!=='.'){
-    const p=s.b[i].toLowerCase();if(p!=='k')phase+=p==='q'?4:p==='r'?2:1;
+    const p=s.b[i].toLowerCase(),c=side(s.b[i]),f=i&7,r=7-(i>>4),sideKey=c===1?'w':'b';
+    if(p!=='k')phase+=p==='q'?4:p==='r'?2:1;
+    if(p==='p')files[sideKey][f]++;
+    if(p==='b')bishops[sideKey]++;
   }
+  const endgame=phase<=12;
   for(let i=0;i<128;i++)if(on(i)&&s.b[i]!=='.'){
-    const p=s.b[i].toLowerCase(),color=side(s.b[i]),r=7-(i>>4),f=i&7,center=7-(Math.abs(3.5-f)+Math.abs(3.5-r));
-    let positional=0;
-    if(p==='p')positional=(color===1?r:7-r)*7+center*2;
-    else if(p==='n')positional=center*7;
-    else if(p==='b')positional=center*4;
-    else if(p==='q')positional=center*2;
-    else if(p==='k')positional=phase<12?-center*3: center*5;
-    score+=color*(values[p]+positional);
+    const p=s.b[i].toLowerCase(),c=side(s.b[i]),f=i&7,r=7-(i>>4),center=14-(Math.abs(3.5-f)+Math.abs(3.5-r))*2;
+    let v=values[p],bonus=0;
+    if(p==='p'){
+      const advance=c===1?r:7-r,own=files[c===1?'w':'b'];
+      bonus+=advance*advance*1.8+center*.8;
+      if(own[f]>1)bonus-=17;
+      if((f===0||own[f-1]===0)&&(f===7||own[f+1]===0))bonus-=12;
+      let passed=true;for(let j=0;j<128;j++)if(on(j)&&s.b[j].toLowerCase()==='p'&&side(s.b[j])===-c&&Math.abs((j&7)-f)<=1&&((c===1?(j>>4)<(i>>4):(j>>4)>(i>>4)))){passed=false;break;}
+      if(passed)bonus+=advance*advance*2.4;
+    }else if(p==='n')bonus+=center*5.5-(r===0||r===7||f===0||f===7?18:0);
+    else if(p==='b')bonus+=center*3.2;
+    else if(p==='q')bonus+=center*1.2;
+    else if(p==='r'){
+      const own=files[c===1?'w':'b'],enemy=files[c===1?'b':'w'];
+      if(!own[f])bonus+=enemy[f]?12:24;
+      if((c===1?r===6:r===1))bonus+=16;
+    }else if(p==='k'){
+      if(endgame)bonus+=center*5;
+      else {bonus-=center*3;const home=c===1?0:7;if(r===home)bonus+=12;}
+    }
+    score+=c*(v+bonus);
   }
-  return score*s.t;
+  if(bishops.w>=2)score+=28;if(bishops.b>=2)score-=28;
+  return score;
+}
+function evaluate(s){return evalWhite(s)*s.t;}
+function hashPosition(s){return s.b.join('')+'|'+s.t+'|'+s.c+'|'+s.ep+'|'+Math.min(s.half,100);}
+function quiesce(s,alpha,beta,ply=0){
+  if(++searchNodes>searchLimit||Date.now()>searchDeadline){searchAborted=true;return evaluate(s);}
+  const inCheck=checked(s),stand=evaluate(s);
+  if(!inCheck){if(stand>=beta)return beta;if(stand>alpha)alpha=stand;if(ply>=7)return alpha;}
+  else if(ply>=7)return stand;
+  let moves=legal(s);
+  if(!inCheck)moves=moves.filter(m=>s.b[m[1]]!=='.'||m[3]==='ep'||m[2]);
+  if(!moves.length)return inCheck?-100000+ply:alpha;
+  moves.sort((a,b)=>moveOrder(s,b)-moveOrder(s,a));
+  for(const m of moves){const v=-quiesce(apply(s,m),-beta,-alpha,ply+1);if(searchAborted)return alpha;if(v>=beta)return beta;if(v>alpha)alpha=v;}
+  return alpha;
 }
 function search(s,depth,alpha,beta,ply=0){
-  const moves=legal(s),check=checked(s);
-  if(!moves.length)return check?-100000+ply:0;
+  if(++searchNodes>searchLimit||Date.now()>searchDeadline){searchAborted=true;return evaluate(s);}
+  const moves=legal(s),inCheck=checked(s);
+  if(!moves.length)return inCheck?-100000+ply:0;
   if(insufficient(s)||s.half>=100)return 0;
   if(depth<=0)return quiesce(s,alpha,beta,0);
-  moves.sort((a,b)=>moveOrder(s,b)-moveOrder(s,a));let best=-Infinity;
-  for(const m of moves){const v=-search(apply(s,m),depth-1,-beta,-alpha,ply+1);if(v>best)best=v;if(v>alpha)alpha=v;if(alpha>=beta)break;}
-  return best;
-}
-function quiesce(s,alpha,beta,n){
-  const stand=evaluate(s);if(stand>=beta)return beta;if(stand>alpha)alpha=stand;if(n>=3)return alpha;
-  let moves=legal(s).filter(m=>s.b[m[1]]!=='.'||m[3]==='ep'||m[2]);moves.sort((a,b)=>moveOrder(s,b)-moveOrder(s,a));
-  for(const m of moves){const v=-quiesce(apply(s,m),-beta,-alpha,n+1);if(v>=beta)return beta;if(v>alpha)alpha=v;}return alpha;
+  const originalAlpha=alpha,hash=hashPosition(s),entry=TT.get(hash);let ttMove=null;
+  if(entry){ttMove=entry.move;if(entry.depth>=depth){if(entry.flag==='exact')return entry.score;if(entry.flag==='lower')alpha=Math.max(alpha,entry.score);else if(entry.flag==='upper')beta=Math.min(beta,entry.score);if(alpha>=beta)return entry.score;}}
+  moves.sort((a,b)=>moveOrder(s,b,ttMove)-moveOrder(s,a,ttMove));let best=-Infinity,bestMove=moves[0];
+  for(const m of moves){const v=-search(apply(s,m),depth-1,-beta,-alpha,ply+1);if(searchAborted)return best===-Infinity?evaluate(s):best;if(v>best){best=v;bestMove=m;}if(v>alpha)alpha=v;if(alpha>=beta)break;}
+  const flag=best<=originalAlpha?'upper':best>=beta?'lower':'exact';
+  if(TT.size>160000)TT.clear();TT.set(hash,{depth,score:best,flag,move:bestMove});return best;
 }
 function chooseBotMove(s,level){
   const moves=legal(s);if(!moves.length)return null;
-  if(level===1){moves.sort((a,b)=>moveOrder(s,b)-moveOrder(s,a));const forcing=moves.filter(m=>s.b[m[1]]!=='.'||m[2]);const pool=forcing.length&&Math.random()<.55?forcing:moves;return pool[Math.floor(Math.random()*Math.min(5,pool.length))]||moves[0];}
-  let depth=level===2?2:level===3?3:4;
-  if(moves.length>36&&depth===4)depth=3;
-  let best=[],bestScore=-Infinity,alpha=-Infinity,beta=Infinity;
-  moves.sort((a,b)=>moveOrder(s,b)-moveOrder(s,a));
-  for(const m of moves){const score=-search(apply(s,m),depth-1,-beta,-alpha,1);if(score>bestScore){bestScore=score;best=[m];}else if(score===bestScore)best.push(m);if(score>alpha)alpha=score;}
-  return best[Math.floor(Math.random()*best.length)];
+  if(level===1){
+    // Beginner bot: mostly chooses sensible developing/capturing moves, with occasional human-like inaccuracies.
+    moves.sort((a,b)=>moveOrder(s,b)-moveOrder(s,a));
+    const scored=moves.slice(0,Math.min(8,moves.length));
+    if(Math.random()<.22)return scored[Math.floor(Math.random()*scored.length)];
+    let best=-Infinity,choices=[];for(const m of scored){const v=-search(apply(s,m),1,-Infinity,Infinity,1);if(v>best){best=v;choices=[m];}else if(v===best)choices.push(m);}return choices[Math.floor(Math.random()*choices.length)];
+  }
+  searchNodes=0;searchAborted=false;searchLimit=level===2?18000:level===3?65000:150000;
+  searchDeadline=Date.now()+(level===2?500:level===3?1100:2200);TT.clear();
+  moves.sort((a,b)=>moveOrder(s,b)-moveOrder(s,a));let bestMove=moves[0],previousBest=-Infinity;
+  const maxDepth=level===2?3:level===3?5:7;
+  for(let depth=1;depth<=maxDepth;depth++){
+    let alpha=-Infinity,beta=Infinity,iterationBest=-Infinity,iterationMove=bestMove;
+    const tt=TT.get(hashPosition(s));moves.sort((a,b)=>moveOrder(s,b,tt?.move)-moveOrder(s,a,tt?.move));
+    for(const m of moves){const score=-search(apply(s,m),depth-1,-beta,-alpha,1);if(searchAborted)break;if(score>iterationBest){iterationBest=score;iterationMove=m;}if(score>alpha)alpha=score;}
+    if(searchAborted)break;bestMove=iterationMove;previousBest=iterationBest;
+    if(Math.abs(previousBest)>99000)break;
+  }
+  return bestMove;
 }
 
 let state={history:[parseFen(startFen)],sans:[],mode:'bot',playerColor:1,level:2,orientation:1,selected:-1,pending:null,sound:true,clocks:{w:300,b:300},clockEnabled:true,lastTick:0,clockTimer:null,ended:false,claimed:'',botThinking:false,gameStarted:false};
