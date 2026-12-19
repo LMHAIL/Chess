@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="theme-color" content="#101820" />
+<meta name="theme-color" content="#0d141b" />
 <title>Chess Arena — Play Chess</title>
 <style>
   :root{
@@ -118,6 +118,7 @@
   .square.light{background:var(--light)}.square.dark{background:var(--dark)}
   .square.last::before{content:"";position:absolute;inset:0;background:rgba(246,211,101,.44);pointer-events:none;animation:fadeIn .22s ease}
   .square.selected::before{content:"";position:absolute;inset:0;background:rgba(246,211,101,.68);pointer-events:none}
+  .square.hint-sq::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 4px rgba(110,198,255,.9);pointer-events:none;z-index:4;animation:pulse 1s infinite ease-in-out}
   .square.drag-over::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 4px rgba(255,255,255,.8);pointer-events:none;z-index:4}
   .square.check{background:#d76a61!important;animation:checkPulse .9s infinite ease-in-out}
   @keyframes fadeIn{from{opacity:0}to{opacity:1}}
@@ -152,7 +153,7 @@
     position:fixed;z-index:50;pointer-events:none;display:grid;place-items:center;
     font-family:"DejaVu Sans","Segoe UI Symbol","Arial Unicode MS",serif;
     line-height:1;filter:drop-shadow(0 8px 14px rgba(0,0,0,.38));
-    transition:transform .2s cubic-bezier(.22,1,.36,1)
+    transition:transform .18s cubic-bezier(.22,1,.36,1)
   }
   .board.reviewing{opacity:.94}
   .board-footer{display:flex;justify-content:space-between;align-items:center;color:#b4c4cd;font-size:11px;padding:8px 3px 0;gap:10px}
@@ -716,7 +717,8 @@ const state = {
   clockTimer: null,
   ended: false,
   claimed: '',
-  botThinking: false
+  botThinking: false,
+  animating: false
 };
 
 const $ = id => document.getElementById(id);
@@ -780,9 +782,10 @@ function boardIndices() {
 }
 
 function animateMove(fromIdx, toIdx, pieceChar, onDone) {
+  state.animating = true;
   const fromEl = boardEl.querySelector(`[data-square="${sq(fromIdx)}"]`);
   const toEl = boardEl.querySelector(`[data-square="${sq(toIdx)}"]`);
-  if (!fromEl || !toEl) { onDone(); return; }
+  if (!fromEl || !toEl) { state.animating = false; onDone(); return; }
   const fr = fromEl.getBoundingClientRect(), tr = toEl.getBoundingClientRect();
   const fp = document.createElement('div');
   fp.className = 'floating-piece piece ' + (side(pieceChar) === 1 ? 'white' : 'black');
@@ -801,7 +804,11 @@ function animateMove(fromIdx, toIdx, pieceChar, onDone) {
   requestAnimationFrame(() => {
     fp.style.transform = `translate(${tr.left - fr.left}px, ${tr.top - fr.top}px)`;
   });
-  setTimeout(() => { fp.remove(); onDone(); }, 200);
+  setTimeout(() => {
+    fp.remove();
+    state.animating = false;
+    onDone();
+  }, 180);
 }
 
 function renderEval() {
@@ -832,7 +839,7 @@ function renderBoard() {
     btn.setAttribute('aria-label', sq(i) + (s.b[i] === '.' ? ' empty' : ' ' + pieceName(s.b[i])));
 
     if (last && (i === last[0] || i === last[1])) btn.classList.add('last');
-    if (state.hintMove && !reviewing && (i === state.hintMove[0] || i === state.hintMove[1])) btn.classList.add('selected');
+    if (state.hintMove && !reviewing && (i === state.hintMove[0] || i === state.hintMove[1])) btn.classList.add('hint-sq');
     if (i === state.selected && !reviewing) btn.classList.add('selected');
     if (i === checkSq) btn.classList.add('check');
 
@@ -855,7 +862,7 @@ function renderBoard() {
       const c = document.createElement('span'); c.className = 'coord file'; c.textContent = 'abcdefgh'[i & 7]; btn.appendChild(c);
     }
 
-    const canDrag = !reviewing && !state.ended && !state.botThinking && s.b[i] !== '.' && side(s.b[i]) === s.t;
+    const canDrag = !reviewing && !state.ended && !state.botThinking && !state.animating && s.b[i] !== '.' && side(s.b[i]) === s.t;
     btn.draggable = canDrag;
 
     btn.addEventListener('click', () => handleSquare(i));
@@ -947,8 +954,8 @@ function renderStatus() {
   el.classList.toggle('ended', (state.ended || !!state.claimed) && !isReviewing());
   el.classList.toggle('thinking', state.botThinking && !isReviewing());
   $('claimBtn').disabled = state.ended || !st.claim || isReviewing();
-  $('undoBtn').disabled = state.sans.length === 0 || state.botThinking;
-  $('hintBtn').disabled = state.ended || state.botThinking || isReviewing();
+  $('undoBtn').disabled = state.sans.length === 0 || state.botThinking || state.animating;
+  $('hintBtn').disabled = state.ended || state.botThinking || state.animating || isReviewing();
   $('resignBtn').disabled = state.ended || state.botThinking;
   $('pgnBtn').disabled = state.sans.length === 0;
 }
@@ -956,6 +963,7 @@ function renderStatus() {
 function renderAll() { renderBoard(); renderMoves(); renderCaptured(); renderPlayers(); renderStatus(); renderEval(); }
 
 function goToMove(idx) {
+  if (state.animating) return;
   state.viewIndex = Math.max(0, Math.min(state.history.length - 1, idx));
   state.selected = -1;
   renderAll();
@@ -996,7 +1004,7 @@ function switchMode(mode) {
   $('colorSetting').style.display = mode === 'bot' ? 'flex' : 'none';
   $('levelSetting').style.display = mode === 'bot' ? 'flex' : 'none';
   renderAll();
-  if (mode === 'bot' && !state.ended && current().t !== state.playerColor) queueBot();
+  if (mode === 'bot' && !state.ended && !state.animating && current().t !== state.playerColor) queueBot();
 }
 
 function newGame() {
@@ -1012,13 +1020,13 @@ function newGame() {
   state.clocks = { w:t, b:t }; state.clockHistory = [{ w:t, b:t }];
   state.history = [parseFen(startFen)]; state.sans = []; state.viewIndex = 0;
   state.selected = -1; state.hintMove = null; state.pending = null;
-  state.claimed = ''; state.ended = false; state.botThinking = false;
+  state.claimed = ''; state.ended = false; state.botThinking = false; state.animating = false;
   closeResult(); renderAll(); startClock();
   if (mode === 'bot' && current().t !== state.playerColor) queueBot();
 }
 
 function handleSquare(i) {
-  if (isReviewing() || state.ended || state.botThinking || state.pending) return;
+  if (isReviewing() || state.ended || state.botThinking || state.animating || state.pending) return;
   const s = current();
   if (state.selected >= 0) {
     const candidates = legalNow().filter(m => m[0] === state.selected && m[1] === i);
@@ -1029,7 +1037,7 @@ function handleSquare(i) {
 }
 
 function attemptMove(from, to) {
-  if (isReviewing() || state.ended || state.botThinking) return;
+  if (isReviewing() || state.ended || state.botThinking || state.animating) return;
   const candidates = legalNow().filter(m => m[0] === from && m[1] === to);
   if (candidates.length > 1) { openPromotion(candidates); return; }
   if (candidates.length === 1) commitMove(candidates[0]);
@@ -1049,7 +1057,7 @@ function openPromotion(moves) {
 }
 
 function commitMove(m) {
-  if (state.ended) return;
+  if (state.ended || state.animating) return;
   const s = current(), movingPiece = s.b[m[0]], notation = san(s, m);
   const captured = m[3] === 'ep' ? s.b[m[1] + 16 * s.t] : s.b[m[1]];
   const entry = { move:m.slice(), san:notation, color:s.t, captured: captured === '.' ? null : captured };
@@ -1085,7 +1093,7 @@ function queueBot() {
 }
 
 function undo() {
-  if (state.botThinking || !state.sans.length) return;
+  if (state.botThinking || state.animating || !state.sans.length) return;
   stopClock();
   let count = 1;
   if (state.mode === 'bot' && state.sans.length >= 2 && current().t === state.playerColor) count = 2;
@@ -1098,7 +1106,7 @@ function undo() {
 }
 
 function showHint() {
-  if (state.ended || state.botThinking || isReviewing()) return;
+  if (state.ended || state.botThinking || state.animating || isReviewing()) return;
   const m = chooseBotMove(current(), 2);
   if (m) {
     state.hintMove = m;
