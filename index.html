@@ -101,7 +101,7 @@
     <div class="modes" role="group" aria-label="Game mode"><button class="mode-btn active" data-mode="bot">1vBot</button><button class="mode-btn" data-mode="local">Local 1v1</button></div>
     <div class="settings">
       <label class="setting" id="colorSetting">Play as <select id="playerColor"><option value="w">White</option><option value="b">Black</option><option value="random">Random</option></select></label>
-      <label class="setting" id="levelSetting">Bot <select id="difficulty"><option value="1">1x · Easy</option><option value="2" selected>2x · Normal</option><option value="3">3x · Hard</option><option value="4">Gotham Chess Style · Expert</option></select></label>
+      <label class="setting" id="levelSetting">Bot <select id="difficulty"><option value="1">1x · Easy</option><option value="2" selected>2x · Normal</option><option value="3">3x · Hard</option><option value="4">4x · NO MERCY · Expert</option></select></label>
       <label class="setting">Time <select id="timeControl"><option value="0">Untimed</option><option value="180">3 min</option><option value="300" selected>5 min</option><option value="600">10 min</option></select></label>
     </div>
   </section>
@@ -244,6 +244,8 @@ function moveOrder(s,m,ttMove=null){
   return (victim?10000+victim*10-attacker:0)+(m[2]?8500:0)+(m[3]==='castle'?80:0);
 }
 const TT=new Map();let searchNodes=0,searchLimit=120000,searchDeadline=0,searchAborted=false;
+// Search budgets are deliberately bounded so the standalone game remains usable on phones.
+const BOT_PROFILES={2:{ms:850,nodes:42000,depth:4},3:{ms:2300,nodes:175000,depth:7},4:{ms:5200,nodes:520000,depth:10}};
 function evalWhite(s){
   let score=0,phase=0,files={w:Array(8).fill(0),b:Array(8).fill(0)},bishops={w:0,b:0};
   for(let i=0;i<128;i++)if(on(i)&&s.b[i]!=='.'){
@@ -308,24 +310,37 @@ function search(s,depth,alpha,beta,ply=0){
 }
 function chooseBotMove(s,level){
   const moves=legal(s);if(!moves.length)return null;
+  // Easy deliberately plays plausible but imperfect moves; every stronger level
+  // searches for the best continuation it can find within its time/node budget.
   if(level===1){
-    // Beginner bot: mostly chooses sensible developing/capturing moves, with occasional human-like inaccuracies.
     moves.sort((a,b)=>moveOrder(s,b)-moveOrder(s,a));
-    const scored=moves.slice(0,Math.min(8,moves.length));
-    if(Math.random()<.22)return scored[Math.floor(Math.random()*scored.length)];
-    let best=-Infinity,choices=[];for(const m of scored){const v=-search(apply(s,m),1,-Infinity,Infinity,1);if(v>best){best=v;choices=[m];}else if(v===best)choices.push(m);}return choices[Math.floor(Math.random()*choices.length)];
+    const shortlist=moves.slice(0,Math.min(10,moves.length));
+    if(Math.random()<.30)return shortlist[Math.floor(Math.random()*shortlist.length)];
+    let best=-Infinity,choices=[];
+    for(const m of shortlist){const v=-search(apply(s,m),2,-Infinity,Infinity,1);if(v>best){best=v;choices=[m];}else if(v===best)choices.push(m);}
+    return choices[Math.floor(Math.random()*choices.length)];
   }
-  searchNodes=0;searchAborted=false;searchLimit=level===2?18000:level===3?65000:150000;
-  searchDeadline=Date.now()+(level===2?500:level===3?1100:2200);TT.clear();
-  moves.sort((a,b)=>moveOrder(s,b)-moveOrder(s,a));let bestMove=moves[0],previousBest=-Infinity;
-  const maxDepth=level===2?3:level===3?5:7;
-  for(let depth=1;depth<=maxDepth;depth++){
+  const profile=BOT_PROFILES[level]||BOT_PROFILES[2];
+  searchNodes=0;searchAborted=false;searchLimit=profile.nodes;searchDeadline=Date.now()+profile.ms;TT.clear();
+  moves.sort((a,b)=>moveOrder(s,b)-moveOrder(s,a));
+  let bestMove=moves[0],completedDepth=0;
+  // Iterative deepening: never throw away the last fully completed best move.
+  for(let depth=1;depth<=profile.depth;depth++){
     let alpha=-Infinity,beta=Infinity,iterationBest=-Infinity,iterationMove=bestMove;
-    const tt=TT.get(hashPosition(s));moves.sort((a,b)=>moveOrder(s,b,tt?.move)-moveOrder(s,a,tt?.move));
-    for(const m of moves){const score=-search(apply(s,m),depth-1,-beta,-alpha,1);if(searchAborted)break;if(score>iterationBest){iterationBest=score;iterationMove=m;}if(score>alpha)alpha=score;}
-    if(searchAborted)break;bestMove=iterationMove;previousBest=iterationBest;
-    if(Math.abs(previousBest)>99000)break;
+    const tt=TT.get(hashPosition(s));
+    moves.sort((a,b)=>moveOrder(s,b,tt?.move)-moveOrder(s,a,tt?.move));
+    for(const m of moves){
+      const score=-search(apply(s,m),depth-1,-beta,-alpha,1);
+      if(searchAborted)break;
+      if(score>iterationBest){iterationBest=score;iterationMove=m;}
+      if(score>alpha)alpha=score;
+    }
+    if(searchAborted)break;
+    bestMove=iterationMove;completedDepth=depth;
+    if(Math.abs(iterationBest)>99000)break;
   }
+  // Store a small diagnostic for the UI/status panel without exposing engine internals.
+  state.botLastSearch={depth:completedDepth,nodes:searchNodes,level};
   return bestMove;
 }
 
@@ -380,7 +395,7 @@ function renderPlayers(){
   $('gameTag').textContent=(state.mode==='bot'?'VS COMPUTER':'LOCAL 1V1')+' · '+(state.clockEnabled?Math.round(Number($('timeControl').value)/60)+'+0':'UNTIMED');
 }
 function renderStatus(){const st=statusOf(state.history),el=$('status');let text=state.claimed||st.text;
-  if(state.botThinking)text='Computer is thinking…';el.innerHTML='<span class="dot"></span><span></span>';el.lastElementChild.textContent=text;el.classList.toggle('warning',text.includes('Check'));el.classList.toggle('ended',state.ended||!!state.claimed);
+  if(state.botThinking)text=state.level===4?'Expert is calculating the strongest punishment…':state.level===3?'Hard bot is calculating the best move…':state.level===2?'Normal bot is finding its best move…':'Easy bot is thinking…';el.innerHTML='<span class="dot"></span><span></span>';el.lastElementChild.textContent=text;el.classList.toggle('warning',text.includes('Check'));el.classList.toggle('ended',state.ended||!!state.claimed);
   $('claimBtn').disabled=state.ended||!st.claim;$('undoBtn').disabled=state.sans.length===0||state.botThinking;
 }
 function renderAll(){renderBoard();renderMoves();renderCaptured();renderPlayers();renderStatus();}
@@ -426,7 +441,7 @@ function undo(){if(state.botThinking||!state.sans.length)return;stopClock();let 
 function claimDraw(){const st=statusOf(state.history);if(st.claim&&!state.ended){state.claimed='Draw claimed — '+st.claim+'.';state.ended=true;stopClock();renderAll();showResult(state.claimed);playSound('end');}}
 $('newGameBtn').addEventListener('click',newGame);$('resultNewBtn').addEventListener('click',newGame);$('resultCloseBtn').addEventListener('click',closeResult);$('undoBtn').addEventListener('click',undo);$('claimBtn').addEventListener('click',claimDraw);$('cancelPromo').addEventListener('click',()=>{$('promotionModal').classList.remove('show');state.pending=null;});$('flipBtn').addEventListener('click',()=>{state.orientation*=-1;renderAll();});$('soundBtn').addEventListener('click',()=>{state.sound=!state.sound;$('soundBtn').textContent=state.sound?'🔊':'🔇';$('soundBtn').title=state.sound?'Turn sound off':'Turn sound on';if(state.sound)playSound('move');});
 document.querySelectorAll('.mode-btn').forEach(b=>b.addEventListener('click',()=>switchMode(b.dataset.mode)));
-$('playerColor').addEventListener('change',()=>{});$('difficulty').addEventListener('change',()=>{});$('timeControl').addEventListener('change',()=>{});
+$('playerColor').addEventListener('change',()=>{});$('difficulty').addEventListener('change',()=>{const d=Number($('difficulty').value);$('difficulty').title=({1:'Easy: imperfect, beginner-friendly choices.',2:'Normal: searches for a solid move.',3:'Hard: deeper tactical calculation.',4:'NO MERCY: deepest search, tactical punishment, and no intentional blunders.'})[d];});$('timeControl').addEventListener('change',()=>{});
 // Initial setup: start a 5-minute game against the computer.
 switchMode('bot');newGame();
 })();
